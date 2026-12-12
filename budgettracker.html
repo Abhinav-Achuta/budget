@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Budget Tracker</title>
+<style>
+:root{
+  --bg:#f6f5f1; --card:#ffffff; --ink:#1d1d1b; --muted:#6b6a65; --line:#e4e2db;
+  --accent:#2f6f5e; --accent-soft:#e3efea; --warn:#b5651d; --over:#b3261e; --bar:#e9e7e0;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#141513; --card:#1e201d; --ink:#ecebe6; --muted:#a09f99; --line:#30322e;
+    --accent:#6cc2a6; --accent-soft:#1f3530; --warn:#e3a35c; --over:#f08a80; --bar:#2c2e2a;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#141513; --card:#1e201d; --ink:#ecebe6; --muted:#a09f99; --line:#30322e;
+  --accent:#6cc2a6; --accent-soft:#1f3530; --warn:#e3a35c; --over:#f08a80; --bar:#2c2e2a;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:560px;margin:0 auto;padding:16px 16px 48px}
+h1{font-size:22px;margin:4px 0 2px}
+.sub{color:var(--muted);font-size:14px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+.card h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.row{display:flex;gap:8px;align-items:center}
+.row > *{flex:1;min-width:0}
+label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
+input,select{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+input,select{min-width:0;max-width:100%;display:block}
+input[type="date"]{-webkit-appearance:none;appearance:none;min-height:46px;line-height:1.2}
+input[type="date"]::-webkit-date-and-time-value{text-align:left}
+@media (max-width:480px){
+  .row.field{flex-direction:column;align-items:stretch}
+  .row.field > *{width:100%}
+}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.field{margin-bottom:10px}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:12px 14px;cursor:pointer}
+.primary{background:var(--accent);color:var(--card);width:100%}
+.ghost{background:var(--accent-soft);color:var(--accent)}
+.month{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:14px}
+.month button{background:var(--card);border:1px solid var(--line);color:var(--ink);padding:8px 14px}
+.month strong{font-size:17px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.stat b{display:block;font-size:17px}
+.stat span{font-size:12px;color:var(--muted)}
+.cat{padding:10px 0;border-top:1px solid var(--line)}
+.cat:first-of-type{border-top:0;padding-top:0}
+.cat-top{display:flex;justify-content:space-between;gap:8px;font-size:15px}
+.cat-top .amt{color:var(--muted);white-space:nowrap}
+.bar{height:8px;background:var(--bar);border-radius:6px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:6px}
+.bar i.warn{background:var(--warn)} .bar i.over{background:var(--over)}
+.left{font-size:13px;color:var(--muted);margin-top:4px}
+.left.over{color:var(--over);font-weight:600}
+details.cat summary{list-style:none;cursor:pointer}
+details.cat summary::-webkit-details-marker{display:none}
+.chev{color:var(--muted);font-size:12px;display:inline-block;transition:transform .15s}
+details.cat[open] .chev{transform:rotate(180deg)}
+.subs{margin-top:8px;padding:8px 10px;background:var(--bg);border-radius:10px}
+.subrow{display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr;gap:6px;font-size:13px;padding:4px 0}
+.subrow span:not(:first-child){text-align:right;white-space:nowrap}
+.subrow.head{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.03em}
+.muted{color:var(--muted)} .up{color:var(--over)} .down{color:var(--accent)}
+.entry{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-top:1px solid var(--line);font-size:15px}
+.entry:first-child{border-top:0}
+.entry small{display:block;color:var(--muted);font-size:12px}
+.entry .x{background:none;color:var(--muted);padding:6px 8px;font-size:18px;font-weight:400}
+.empty{color:var(--muted);font-size:14px;margin:0}
+.note{font-size:13px;color:var(--muted);margin:8px 0 0}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.show{opacity:1}
+details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px}
+.budget-edit .row{margin-top:8px}
+.budget-edit span{font-size:14px;flex:1.4}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Budget Tracker</h1>
+  <p class="sub">Log spending as it happens. Totals add up for you.</p>
+
+  <div class="month">
+    <button id="prev" aria-label="Previous month">‹</button>
+    <strong id="monthLabel"></strong>
+    <button id="next" aria-label="Next month">›</button>
+  </div>
+
+  <div class="card">
+    <div class="stats">
+      <div class="stat"><b id="sBudget">$0</b><span>Budget</span></div>
+      <div class="stat"><b id="sSpent">$0</b><span>Spent</span></div>
+      <div class="stat"><b id="sLeft">$0</b><span>Left</span></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Add spending</h2>
+    <div class="row field">
+      <div><label for="amt">Amount</label><input id="amt" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00"></div>
+      <div><label for="date">Date</label><input id="date" type="date"></div>
+    </div>
+    <div class="field"><label for="cat">Category</label><select id="cat"></select></div>
+    <div class="field"><label for="sub">Sub-category</label><select id="sub"></select>
+      <div id="newSubBox" class="row" style="display:none;margin-top:8px">
+        <input id="newSub" type="text" maxlength="40" placeholder="New sub-category name" style="flex:2">
+        <button class="ghost" id="saveSub" style="flex:0 0 auto">Save</button>
+        <button class="ghost" id="cancelSub" style="flex:0 0 auto;background:none">Cancel</button>
+      </div>
+    </div>
+    <div class="field"><label for="desc">Note (optional)</label><input id="desc" type="text" placeholder="e.g. groceries, gas"></div>
+    <button class="primary" id="add">Add</button>
+  </div>
+
+  <div class="card">
+    <h2>Categories</h2>
+    <div id="cats"></div>
+  </div>
+
+  <div class="card">
+    <h2>Income this month</h2>
+    <div class="row field">
+      <div><label for="payAmt">Paycheck or other income</label><input id="payAmt" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0.00"></div>
+      <div><label for="payDate">Date</label><input id="payDate" type="date"></div>
+    </div>
+    <button class="ghost" id="addPay" style="width:100%">Add income</button>
+    <div id="pays" style="margin-top:10px"></div>
+    <div class="cat-top" style="margin-top:10px;font-weight:600"><span>Total income</span><span id="payTotal"></span></div>
+    <p class="note" id="payNote">Charity is set to 2.5% of your total income.</p>
+  </div>
+
+  <div class="card">
+    <h2>This month's entries</h2>
+    <div id="entries"></div>
+  </div>
+
+  <div class="card">
+    <h2>Month-end</h2>
+    <button class="ghost" id="copy" style="width:100%">Copy category totals (Budget tab)</button>
+    <p class="note">Same order as the Spent column on your Budget tab. Paste starting at Food and drink.</p>
+    <button class="ghost" id="copySub" style="width:100%;margin-top:10px">Copy sub-category totals (Details tab)</button>
+    <p class="note">Same order as the Details tab. Paste into row 2 of that month's column.</p>
+  </div>
+
+  <div class="card budget-edit">
+    <details>
+      <summary>Edit budget amounts</summary>
+      <div id="budgetEdit"></div>
+    </details>
+  </div>
+
+  <div class="card">
+    <h2>Backup</h2>
+    <p class="note" id="saveStatus" style="margin:0 0 10px"></p>
+    <button class="ghost" id="backup" style="width:100%">Copy backup code</button>
+    <button class="ghost" id="restore" style="width:100%;margin-top:10px;background:none;border:1px solid var(--line)">Restore from backup code</button>
+    <p class="note">Paste the backup code into your Notes app once in a while. If your data is ever lost, or you switch phones, restore it here.</p>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const DEFAULT_CATS = [
+  {id:"food", name:"Food and drink", budget:600},
+  {id:"shop", name:"Shopping", budget:210},
+  {id:"serv", name:"Services (incl. tuition and transportation)", budget:305},
+  {id:"ent", name:"Entertainment", budget:320},
+  {id:"travel", name:"Travel fund", budget:100},
+  {id:"care", name:"Personal care", budget:75},
+  {id:"subs", name:"Subscriptions", budget:100},
+  {id:"charity", name:"Charity (2.5% of income)", budget:null},
+  {id:"med", name:"Medical", budget:25}
+];
+const SUBS = {
+  food:["Groceries","Eating out","Fast food","Coffee","Other food"],
+  shop:["Clothing","Electronics","Online shopping","Household","Smoke shop","Other shopping"],
+  serv:["Gas","Rideshare","Tuition","Other services"],
+  ent:["Movies","Events and outings","Games","Bars and alcohol","Other entertainment"],
+  travel:["Lodging","Flights","Other travel"],
+  care:["Hair and grooming","Other personal care"],
+  subs:["Streaming and music","Apps","Memberships","Other subscriptions"],
+  charity:["Donations","Other charity"],
+  med:["Pharmacy","Doctor","Other medical"]
+};
+const otherOf = cat => SUBS[cat] ? SUBS[cat][SUBS[cat].length-1] : "";
+const customFor = cat => ((state.customSubs||{})[cat]) || [];
+// Built-in list, then your own, with "Other" kept last
+function allSubs(cat){
+  const base = SUBS[cat] || [];
+  return [...base.slice(0,-1), ...customFor(cat), otherOf(cat)];
+}
+// What the entry shows in the app (keeps your own sub-categories)
+const subOf = e => (e.sub && allSubs(e.cat).includes(e.sub)) ? e.sub : otherOf(e.cat);
+// Where it lands on the spreadsheet's Details tab (your own ones count under "Other")
+const sheetSubOf = e => (e.sub && (SUBS[e.cat]||[]).includes(e.sub)) ? e.sub : otherOf(e.cat);
+function prevKey(k){ let [y,m]=k.split("-").map(Number); m--; if(m<1){m=12;y--;} return y+"-"+String(m).padStart(2,"0"); }
+const KEY = "budget-tracker-v1";
+let state = {budgets:{}, entries:[], income:{}};
+let mem = null;
+// ---- Saving: written to two kinds of browser storage so one failing doesn't lose data ----
+let lsOK = false, idbOK = false;
+function lsRead(){ try{ const r = localStorage.getItem(KEY); lsOK = true; return r ? JSON.parse(r) : null; }catch(e){ lsOK = false; return null; } }
+function lsWrite(s){ try{ localStorage.setItem(KEY, JSON.stringify(s)); lsOK = true; }catch(e){ lsOK = false; } }
+function idbOpen(){
+  return new Promise((res,rej)=>{
+    try{
+      const r = indexedDB.open("budget-tracker", 1);
+      r.onupgradeneeded = ()=> r.result.createObjectStore("kv");
+      r.onsuccess = ()=> res(r.result);
+      r.onerror = ()=> rej(r.error);
+    }catch(e){ rej(e); }
+  });
+}
+async function idbRead(){
+  try{
+    const db = await idbOpen();
+    return await new Promise((res)=>{
+      const q = db.transaction("kv","readonly").objectStore("kv").get(KEY);
+      q.onsuccess = ()=>{ idbOK = true; res(q.result || null); };
+      q.onerror = ()=>{ idbOK = false; res(null); };
+    });
+  }catch(e){ idbOK = false; return null; }
+}
+async function idbWrite(s){
+  try{
+    const db = await idbOpen();
+    await new Promise((res)=>{
+      const t = db.transaction("kv","readwrite");
+      t.objectStore("kv").put(JSON.parse(JSON.stringify(s)), KEY);
+      t.oncomplete = ()=>{ idbOK = true; res(); };
+      t.onerror = ()=>{ idbOK = false; res(); };
+    });
+  }catch(e){ idbOK = false; }
+}
+function save(){
+  state.savedAt = Date.now();
+  lsWrite(state);
+  idbWrite(state).then(showStatus);
+  showStatus();
+}
+function load(){
+  const s = lsRead();
+  if(s) state = Object.assign(state, s);
+}
+load();
+try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
+// Bars and alcohol now belongs to Entertainment: move any earlier entries over
+(function migrateBars(){
+  let changed = false;
+  (state.entries||[]).forEach(e=>{ if(e.cat==="food" && e.sub==="Bars and alcohol"){ e.cat="ent"; changed=true; } });
+  if(changed) save();
+})();
+
+const today = new Date();
+let view = {y: today.getFullYear(), m: today.getMonth()};
+const $ = id => document.getElementById(id);
+const fmt = n => (n<0?"-":"") + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const mKey = () => view.y + "-" + String(view.m+1).padStart(2,"0");
+const DEFAULT_INCOME = 3556;
+
+function monthPays(k){ return (state.pays||[]).filter(p => p.date.slice(0,7)===k); }
+function incomeLogged(k){ return monthPays(k).length > 0; }
+function incomeFor(k){
+  const p = monthPays(k);
+  if(p.length) return Math.round(p.reduce((a,x)=>a+x.amt,0)*100)/100;
+  return state.income[k] != null ? state.income[k] : DEFAULT_INCOME;
+}
+function budgetFor(c, k){
+  if(c.id==="charity") return Math.round(incomeFor(k)*0.025*100)/100;
+  return state.budgets[c.id] != null ? state.budgets[c.id] : c.budget;
+}
+function monthEntries(k){ return state.entries.filter(e => e.date.slice(0,7)===k); }
+
+function render(){
+  const k = mKey();
+  $("monthLabel").textContent = new Date(view.y, view.m, 1).toLocaleDateString("en-US",{month:"long",year:"numeric"});
+  const pays = monthPays(k).slice().sort((a,b)=> b.date.localeCompare(a.date) || b.t-a.t);
+  $("pays").innerHTML = pays.map(p=>{
+    const d = new Date(p.date+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
+    return `<div class="entry"><div>${fmt(p.amt)}<small>${d}</small></div><button class="x" data-p="${p.t}" aria-label="Delete income">×</button></div>`;
+  }).join("");
+  $("payTotal").textContent = fmt(incomeFor(k));
+  $("payNote").textContent = incomeLogged(k)
+    ? "Charity is set to 2.5% of your total income."
+    : "No income logged yet, so this shows your estimate. Add each paycheck as it lands.";
+  const ents = monthEntries(k);
+  let tb=0, ts=0;
+  $("cats").innerHTML = DEFAULT_CATS.map(c=>{
+    const b = budgetFor(c,k), s = ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0);
+    tb+=b; ts+=s;
+    const pct = b>0 ? Math.min(100, s/b*100) : (s>0?100:0);
+    const cls = s>b ? "over" : (pct>=80 ? "warn" : "");
+    const left = b - s;
+    const pk = prevKey(k), prevEnts = monthEntries(pk).filter(e=>e.cat===c.id), curEnts = ents.filter(e=>e.cat===c.id);
+    const subRows = allSubs(c.id).map(sn=>{
+      const cur = curEnts.filter(e=>subOf(e)===sn).reduce((a,e)=>a+e.amt,0);
+      const prv = prevEnts.filter(e=>subOf(e)===sn).reduce((a,e)=>a+e.amt,0);
+      if(!cur && !prv) return "";
+      const diff = cur - prv;
+      const dtxt = prv ? `<span class="${diff>0?"up":"down"}">${diff>0?"▲":diff<0?"▼":""} ${fmt(Math.abs(diff))}</span>` : `<span class="muted">new</span>`;
+      return `<div class="subrow"><span>${sn}</span><span>${fmt(cur)}</span><span class="muted">${fmt(prv)}</span>${dtxt}</div>`;
+    }).join("");
+    const breakdown = subRows
+      ? `<div class="subrow head"><span></span><span>This mo.</span><span>Last mo.</span><span>Change</span></div>${subRows}`
+      : `<p class="empty" style="margin-top:6px">No spending here this month or last.</p>`;
+    return `<details class="cat"><summary><div class="cat-top"><span>${c.name} <span class="chev">▾</span></span><span class="amt">${fmt(s)} / ${fmt(b)}</span></div>
+      <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
+      <div class="left ${left<0?"over":""}">${left<0 ? fmt(-left)+" over" : fmt(left)+" left"}</div></summary>
+      <div class="subs">${breakdown}</div></details>`;
+  }).join("");
+  $("sBudget").textContent = fmt(tb);
+  $("sSpent").textContent = fmt(ts);
+  $("sLeft").textContent = fmt(tb-ts);
+  $("sLeft").style.color = tb-ts<0 ? "var(--over)" : "";
+
+  const sorted = ents.slice().sort((a,b)=> b.date.localeCompare(a.date) || b.t-a.t);
+  $("entries").innerHTML = sorted.length ? sorted.map(e=>{
+    const c = DEFAULT_CATS.find(x=>x.id===e.cat);
+    const d = new Date(e.date+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
+    return `<div class="entry"><div>${fmt(e.amt)} · ${c?c.name:e.cat}<small>${subOf(e)} · ${d}${e.desc?" · "+esc(e.desc):""}</small></div>
+      <button class="x" data-t="${e.t}" aria-label="Delete entry">×</button></div>`;
+  }).join("") : `<p class="empty">Nothing logged yet this month.</p>`;
+
+  $("budgetEdit").innerHTML = DEFAULT_CATS.filter(c=>c.id!=="charity").map(c=>
+    `<div class="row"><span>${c.name}</span><input type="number" inputmode="decimal" step="1" min="0" data-b="${c.id}" value="${budgetFor(c,k)}"></div>`
+  ).join("");
+}
+function esc(s){ return s.replace(/[&<>"]/g, ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch])); }
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),1600); }
+
+$("cat").innerHTML = DEFAULT_CATS.map(c=>`<option value="${c.id}">${c.name}</option>`).join("");
+function fillSubs(selected){
+  const cat = $("cat").value, custom = customFor(cat), base = SUBS[cat] || [];
+  let html = base.slice(0,-1).map(s=>`<option>${esc(s)}</option>`).join("");
+  if(custom.length) html += `<optgroup label="Your sub-categories">${custom.map(s=>`<option>${esc(s)}</option>`).join("")}</optgroup>`;
+  html += `<option>${esc(otherOf(cat))}</option><option value="__new">＋ Add a new sub-category…</option>`;
+  $("sub").innerHTML = html;
+  if(selected) $("sub").value = selected;
+  $("newSubBox").style.display = "none";
+  $("sub").dataset.last = $("sub").value;
+}
+$("cat").onchange = ()=>fillSubs();
+$("sub").onchange = ()=>{
+  if($("sub").value === "__new"){ $("newSubBox").style.display = "flex"; $("newSub").value = ""; $("newSub").focus(); }
+  else { $("newSubBox").style.display = "none"; $("sub").dataset.last = $("sub").value; }
+};
+$("cancelSub").onclick = ()=>{ $("sub").value = $("sub").dataset.last || otherOf($("cat").value); $("newSubBox").style.display = "none"; };
+$("saveSub").onclick = ()=>{
+  const name = $("newSub").value.trim().replace(/\s+/g," ");
+  if(!name){ toast("Type a name"); return; }
+  const cat = $("cat").value;
+  const existing = allSubs(cat).find(s=>s.toLowerCase()===name.toLowerCase());
+  if(!existing){
+    if(!state.customSubs) state.customSubs = {};
+    state.customSubs[cat] = [...customFor(cat), name];
+    save(); toast("Sub-category added");
+  }
+  fillSubs(existing || name);
+};
+$("newSub").onkeydown = e=>{ if(e.key==="Enter"){ e.preventDefault(); $("saveSub").click(); } };
+fillSubs();
+$("date").value = today.toISOString().slice(0,10);
+$("add").onclick = ()=>{
+  const amt = parseFloat($("amt").value);
+  if(!(amt>0)){ toast("Enter an amount"); return; }
+  const date = $("date").value || today.toISOString().slice(0,10);
+  state.entries.push({amt:Math.round(amt*100)/100, cat:$("cat").value, sub:($("sub").value==="__new" ? otherOf($("cat").value) : $("sub").value), date, desc:$("desc").value.trim(), t:Date.now()});
+  save();
+  const [y,m] = date.split("-").map(Number); view = {y, m:m-1};
+  $("amt").value=""; $("desc").value="";
+  render(); toast("Added");
+};
+$("entries").onclick = e=>{
+  const b = e.target.closest("button[data-t]"); if(!b) return;
+  state.entries = state.entries.filter(x=>String(x.t)!==b.dataset.t); save(); render();
+};
+$("payDate").value = today.toISOString().slice(0,10);
+$("addPay").onclick = ()=>{
+  const amt = parseFloat($("payAmt").value);
+  if(!(amt>0)){ toast("Enter an amount"); return; }
+  const date = $("payDate").value || today.toISOString().slice(0,10);
+  if(!state.pays) state.pays = [];
+  state.pays.push({amt:Math.round(amt*100)/100, date, t:Date.now()});
+  save();
+  const [y,m] = date.split("-").map(Number); view = {y, m:m-1};
+  $("payAmt").value="";
+  render(); toast("Income added");
+};
+$("pays").onclick = e=>{
+  const b = e.target.closest("button[data-p]"); if(!b) return;
+  state.pays = (state.pays||[]).filter(x=>String(x.t)!==b.dataset.p); save(); render();
+};
+$("budgetEdit").onchange = e=>{ const i=e.target.closest("input[data-b]"); if(!i) return; const v=parseFloat(i.value); if(v>=0){ state.budgets[i.dataset.b]=v; save(); render(); toast("Budget updated"); } };
+$("prev").onclick = ()=>{ view.m--; if(view.m<0){view.m=11;view.y--;} render(); };
+$("next").onclick = ()=>{ view.m++; if(view.m>11){view.m=0;view.y++;} render(); };
+$("copy").onclick = async ()=>{
+  const ents = monthEntries(mKey());
+  const text = DEFAULT_CATS.map(c=> ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0).toFixed(2)).join("\n");
+  try{ await navigator.clipboard.writeText(text); toast("Totals copied"); }
+  catch(e){ prompt("Copy these totals:", text.replace(/\n/g,", ")); }
+};
+$("copySub").onclick = async ()=>{
+  const ents = monthEntries(mKey());
+  const lines = [];
+  DEFAULT_CATS.forEach(c=> (SUBS[c.id]||[]).forEach(sn=>{
+    lines.push(ents.filter(e=>e.cat===c.id && sheetSubOf(e)===sn).reduce((a,e)=>a+e.amt,0).toFixed(2));
+  }));
+  const text = lines.join("\n");
+  try{ await navigator.clipboard.writeText(text); toast("Sub-category totals copied"); }
+  catch(e){ prompt("Copy these totals:", lines.join(", ")); }
+};
+function showStatus(){
+  const el = document.getElementById("saveStatus"); if(!el) return;
+  if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
+  else { el.textContent = "⚠ This browser view isn't letting the app save. Open it from your home screen icon or in Chrome (not a private tab), and keep a backup code."; el.style.color = "var(--over)"; }
+}
+$("backup").onclick = async ()=>{
+  const code = btoa(unescape(encodeURIComponent(JSON.stringify(state))));
+  try{ await navigator.clipboard.writeText(code); toast("Backup code copied"); }
+  catch(e){ prompt("Copy this backup code:", code); }
+};
+$("restore").onclick = ()=>{
+  const code = prompt("Paste your backup code:");
+  if(!code) return;
+  try{
+    const s = JSON.parse(decodeURIComponent(escape(atob(code.trim()))));
+    if(!s || !Array.isArray(s.entries)) throw 0;
+    if(!confirm("Replace what's in the app now with this backup?")) return;
+    state = Object.assign({budgets:{}, entries:[], income:{}}, s);
+    save(); fillSubs(); render(); toast("Backup restored");
+  }catch(e){ toast("That code didn't work"); }
+};
+render();
+showStatus();
+// IndexedDB copy: use it if it's newer than what localStorage had (or localStorage was blocked)
+idbRead().then(s=>{
+  if(s && (!state.savedAt || (s.savedAt||0) > state.savedAt)){
+    state = Object.assign({budgets:{}, entries:[], income:{}}, s);
+    lsWrite(state); fillSubs(); render();
+  } else if(!s && state.savedAt){ idbWrite(state); }
+  showStatus();
+});
+</script>
+</body>
+</html>
