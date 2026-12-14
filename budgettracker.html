@@ -520,8 +520,37 @@ $("restore").onclick = ()=>{
     save(); fillSubs(); render(); toast("Backup restored");
   }catch(e){ toast("That code didn't work"); }
 };
+// Quick entry from a home screen widget or shortcut:
+// budgettracker.html?cat=food&sub=Groceries&amt=12.50&note=Trader%20Joes&date=2026-12-14
+// Fills in the Add spending form. Nothing is saved until you tap Add.
+function quickEntry(){
+  const q = new URLSearchParams(location.search);
+  if(![...q.keys()].some(k=>["cat","sub","amt","note","date"].includes(k))) return;
+  const norm = s => String(s||"").trim().toLowerCase();
+  const c = norm(q.get("cat"));
+  const cat = c && DEFAULT_CATS.find(x=>x.id===c || norm(x.name)===c || norm(x.name).startsWith(c));
+  if(cat){ $("cat").value = cat.id; fillSubs(); }
+  const s = norm(q.get("sub"));
+  if(s){
+    const match = allSubs($("cat").value).find(x=>norm(x)===s);
+    if(match) $("sub").value = match, $("sub").dataset.last = match;
+  }
+  const amt = parseFloat(String(q.get("amt")||"").replace(/[$,\s]/g,""));
+  if(amt>0) $("amt").value = Math.round(amt*100)/100;
+  if(q.get("note")) $("desc").value = q.get("note").slice(0,80);
+  if(/^\d{4}-\d{2}-\d{2}$/.test(q.get("date")||"")) $("date").value = q.get("date");
+  // Drop the parameters so a reload doesn't fill the form again
+  try{ history.replaceState(null, "", location.pathname); }catch(e){}
+  const card = $("amt").closest(".card");
+  card.scrollIntoView({block:"start"});
+  card.style.outline = "2px solid var(--accent)";
+  setTimeout(()=>{ card.style.outline = ""; }, 2500);
+  if(!(amt>0)) $("amt").focus();
+  toast(amt>0 ? "Check it, then tap Add" : "Enter the amount");
+}
 render();
 showStatus();
+try{ quickEntry(); }catch(e){ console.error(e); }
 // IndexedDB copy: use it if it's newer than what localStorage had (or localStorage was blocked)
 idbRead().then(s=>{
   if(s && (!state.savedAt || (s.savedAt||0) > state.savedAt)){
