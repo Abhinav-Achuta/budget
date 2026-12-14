@@ -131,7 +131,8 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
     <button class="ghost" id="addPay" style="width:100%">Add income</button>
     <div id="pays" style="margin-top:10px"></div>
     <div class="cat-top" style="margin-top:10px;font-weight:600"><span>Total income</span><span id="payTotal"></span></div>
-    <p class="note" id="payNote">Charity is set to 2.5% of your total income.</p>
+    <p class="note" id="payNote"></p>
+    <div id="planBox" style="margin-top:10px"></div>
   </div>
 
   <div class="card">
@@ -149,7 +150,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
 
   <div class="card budget-edit">
     <details>
-      <summary>Edit budget amounts</summary>
+      <summary>Edit budget split</summary>
       <div id="budgetEdit"></div>
     </details>
   </div>
@@ -166,16 +167,22 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
 
 <script>
 const DEFAULT_CATS = [
-  {id:"food", name:"Food and drink", budget:600},
-  {id:"shop", name:"Shopping", budget:210},
-  {id:"serv", name:"Services (incl. tuition and transportation)", budget:305},
-  {id:"ent", name:"Entertainment", budget:320},
-  {id:"travel", name:"Travel fund", budget:100},
-  {id:"care", name:"Personal care", budget:75},
+  {id:"food", name:"Food and drink", pct:34},
+  {id:"shop", name:"Shopping", pct:20},
+  {id:"serv", name:"Services (incl. tuition and transportation)", pct:10},
+  {id:"ent", name:"Entertainment", pct:15},
+  {id:"travel", name:"Travel fund", pct:5},
+  {id:"care", name:"Personal care", pct:4},
   {id:"subs", name:"Subscriptions", budget:100},
   {id:"charity", name:"Charity (2.5% of income)", budget:null},
-  {id:"med", name:"Medical", budget:25}
+  {id:"med", name:"Medical", pct:2}
 ];
+// Taken off the top of every paycheck before the percentages are applied
+const SAVINGS = [
+  {id:"vanguard", name:"Vanguard", perPay:500},
+  {id:"roth", name:"Roth IRA", perPay:312.5}
+];
+const CHARITY_RATE = 0.025;
 const SUBS = {
   food:["Groceries","Eating out","Fast food","Coffee","Other food"],
   shop:["Clothing","Electronics","Online shopping","Household","Smoke shop","Other shopping"],
@@ -261,18 +268,63 @@ let view = {y: today.getFullYear(), m: today.getMonth()};
 const $ = id => document.getElementById(id);
 const fmt = n => (n<0?"-":"") + "$" + Math.abs(n).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const mKey = () => view.y + "-" + String(view.m+1).padStart(2,"0");
-const DEFAULT_INCOME = 3556;
+const DEFAULT_INCOME = 3200; // expected net pay in a normal two-paycheck month
+const r2 = n => Math.round(n*100)/100;
+const estimate = () => state.estimate != null ? state.estimate : DEFAULT_INCOME;
+const perPayEstimate = () => estimate()/2;
+const pctOf = c => (state.pcts||{})[c.id] != null ? state.pcts[c.id] : c.pct;
+const bufferPct = () => r2(100 - DEFAULT_CATS.filter(c=>c.pct!=null).reduce((a,c)=>a+pctOf(c),0));
 
 function monthPays(k){ return (state.pays||[]).filter(p => p.date.slice(0,7)===k); }
 function incomeLogged(k){ return monthPays(k).length > 0; }
-function incomeFor(k){
-  const p = monthPays(k);
-  if(p.length) return Math.round(p.reduce((a,x)=>a+x.amt,0)*100)/100;
-  return state.income[k] != null ? state.income[k] : DEFAULT_INCOME;
+// Paid every other Friday. The first logged paycheck that fell on a Friday sets the schedule.
+function payAnchor(){
+  const fri = (state.pays||[]).map(p=>p.date).filter(d=>new Date(d+"T12:00:00").getDay()===5).sort();
+  return fri.length ? fri[0] : null;
 }
-function budgetFor(c, k){
-  if(c.id==="charity") return Math.round(incomeFor(k)*0.025*100)/100;
-  return state.budgets[c.id] != null ? state.budgets[c.id] : c.budget;
+function paydaysIn(k){
+  const a = payAnchor();
+  if(!a) return null;
+  const [y,m] = k.split("-").map(Number);
+  const anchor = new Date(a+"T12:00:00"), first = new Date(y,m-1,1,12), last = new Date(y,m,0,12);
+  const DAY = 864e5, step = 14*DAY;
+  let t = anchor.getTime() + Math.ceil((first - anchor)/step)*step;
+  const out = [];
+  for(; t<=last.getTime(); t+=step) out.push(new Date(t));
+  return out;
+}
+function paychecksIn(k){ const d = paydaysIn(k); return d ? d.length : 2; }
+function loggedIncome(k){ return r2(monthPays(k).reduce((a,x)=>a+x.amt,0)); }
+// Until every expected paycheck is in, unlogged paychecks count at the estimate
+function incomeFor(k){
+  const p = monthPays(k), n = paychecksIn(k);
+  if(!p.length && state.income[k] != null) return state.income[k];
+  return r2(loggedIncome(k) + Math.max(0, n - p.length)*perPayEstimate());
+}
+// If anything in the plan math fails, fall back to the estimate so the categories still show
+function plan(k){
+  try{ return planRaw(k); }
+  catch(e){ console.error(e); showError(e); return planRaw(k, true); }
+}
+function planRaw(k, safe){
+  if(!safe && (state.frozen||{})[k]) return state.frozen[k];
+  const income = safe ? estimate() : incomeFor(k), n = safe ? 2 : paychecksIn(k);
+  const charity = r2(income*CHARITY_RATE);
+  const savings = SAVINGS.map(s=>({name:s.name, amt:r2(s.perPay*n)}));
+  const subsCat = DEFAULT_CATS.find(c=>c.id==="subs");
+  const subs = (state.budgets||{}).subs != null ? state.budgets.subs : subsCat.budget;
+  const pool = r2(Math.max(0, income - charity - subs - savings.reduce((a,s)=>a+s.amt,0)));
+  const budgets = {charity, subs};
+  DEFAULT_CATS.forEach(c=>{ if(c.pct!=null) budgets[c.id] = r2(pool*pctOf(c)/100); });
+  return {income, paychecks:n, charity, subs, savings, pool, buffer:r2(pool*bufferPct()/100), budgets};
+}
+function budgetFor(c, k){ return plan(k).budgets[c.id] || 0; }
+// Before changing the split, lock in past months so their history doesn't shift
+function freezePast(){
+  const cur = today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0");
+  const months = new Set([...state.entries, ...(state.pays||[])].map(e=>e.date.slice(0,7)));
+  if(!state.frozen) state.frozen = {};
+  months.forEach(k=>{ if(k<cur && !state.frozen[k]) state.frozen[k] = plan(k); });
 }
 function monthEntries(k){ return state.entries.filter(e => e.date.slice(0,7)===k); }
 
@@ -285,9 +337,18 @@ function render(){
     return `<div class="entry"><div>${fmt(p.amt)}<small>${d}</small></div><button class="x" data-p="${p.t}" aria-label="Delete income">×</button></div>`;
   }).join("");
   $("payTotal").textContent = fmt(incomeFor(k));
-  $("payNote").textContent = incomeLogged(k)
-    ? "Charity is set to 2.5% of your total income."
-    : "No income logged yet, so this shows your estimate. Add each paycheck as it lands.";
+  const P = plan(k), got = monthPays(k).length;
+  $("payNote").textContent = (state.frozen||{})[k]
+    ? "This month's budget is locked, so later changes to your split don't change it."
+    : got >= P.paychecks
+      ? `All ${P.paychecks} paychecks are in. Budgets use your actual income.`
+      : `${got} of ${P.paychecks} paychecks logged. The rest count at ${fmt(perPayEstimate())} each until they land.`;
+  const line = (n,v,b)=>`<div class="cat-top"${b?' style="font-weight:600"':''}><span>${n}</span><span>${fmt(v)}</span></div>`;
+  $("planBox").innerHTML = line("Charity (2.5%)", -P.charity)
+    + P.savings.map(s=>line(`${s.name} (${P.paychecks} × ${fmt(s.amt/P.paychecks)})`, -s.amt)).join("")
+    + line("Subscriptions (fixed)", -P.subs)
+    + line("Left to split", P.pool, true)
+    + line(`Buffer (${bufferPct()}% of what's left)`, P.buffer);
   const ents = monthEntries(k);
   let tb=0, ts=0;
   $("cats").innerHTML = DEFAULT_CATS.map(c=>{
@@ -326,9 +387,13 @@ function render(){
       <button class="x" data-t="${e.t}" aria-label="Delete entry">×</button></div>`;
   }).join("") : `<p class="empty">Nothing logged yet this month.</p>`;
 
-  $("budgetEdit").innerHTML = DEFAULT_CATS.filter(c=>c.id!=="charity").map(c=>
-    `<div class="row"><span>${c.name}</span><input type="number" inputmode="decimal" step="1" min="0" data-b="${c.id}" value="${budgetFor(c,k)}"></div>`
-  ).join("");
+  $("budgetEdit").innerHTML =
+    `<p class="note">Percentages are of what's left after charity, Vanguard, Roth IRA and subscriptions. Whatever isn't assigned goes to the buffer.</p>`
+    + DEFAULT_CATS.filter(c=>c.pct!=null).map(c=>
+      `<div class="row"><span>${c.name} (%)</span><input type="number" inputmode="decimal" step="0.5" min="0" max="100" data-p="${c.id}" value="${pctOf(c)}"></div>`).join("")
+    + `<div class="row"><span>Subscriptions ($)</span><input type="number" inputmode="decimal" step="1" min="0" data-b="subs" value="${P.subs}"></div>`
+    + `<div class="row"><span>Expected monthly income, 2 paychecks ($)</span><input type="number" inputmode="decimal" step="1" min="0" data-est="1" value="${estimate()}"></div>`
+    + `<p class="note">Buffer: ${bufferPct()}%</p>`;
 }
 function esc(s){ return s.replace(/[&<>"]/g, ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[ch])); }
 function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); setTimeout(()=>t.classList.remove("show"),1600); }
@@ -395,7 +460,18 @@ $("pays").onclick = e=>{
   const b = e.target.closest("button[data-p]"); if(!b) return;
   state.pays = (state.pays||[]).filter(x=>String(x.t)!==b.dataset.p); save(); render();
 };
-$("budgetEdit").onchange = e=>{ const i=e.target.closest("input[data-b]"); if(!i) return; const v=parseFloat(i.value); if(v>=0){ state.budgets[i.dataset.b]=v; save(); render(); toast("Budget updated"); } };
+$("budgetEdit").onchange = e=>{
+  const i = e.target.closest("input"); if(!i) return;
+  const v = parseFloat(i.value);
+  if(!(v>=0)){ render(); return; }
+  if(i.dataset.p){
+    const others = DEFAULT_CATS.filter(c=>c.pct!=null && c.id!==i.dataset.p).reduce((a,c)=>a+pctOf(c),0);
+    if(others + v > 100){ toast("Percentages can't add up to more than 100"); render(); return; }
+    freezePast(); state.pcts = Object.assign({}, state.pcts, {[i.dataset.p]:v});
+  } else if(i.dataset.b){ freezePast(); state.budgets[i.dataset.b] = v; }
+  else if(i.dataset.est){ freezePast(); state.estimate = v; }
+  save(); render(); toast("Budget updated");
+};
 $("prev").onclick = ()=>{ view.m--; if(view.m<0){view.m=11;view.y--;} render(); };
 $("next").onclick = ()=>{ view.m++; if(view.m>11){view.m=0;view.y++;} render(); };
 $("copy").onclick = async ()=>{
@@ -414,8 +490,17 @@ $("copySub").onclick = async ()=>{
   try{ await navigator.clipboard.writeText(text); toast("Sub-category totals copied"); }
   catch(e){ prompt("Copy these totals:", lines.join(", ")); }
 };
-function showStatus(){
+// Show unexpected errors on the page so they can be reported
+let hadError = false;
+function showError(e){
+  hadError = true;
   const el = document.getElementById("saveStatus"); if(!el) return;
+  el.textContent = "⚠ Something went wrong: " + (e && e.message ? e.message : e) + ". Please send a screenshot of this.";
+  el.style.color = "var(--over)";
+}
+window.addEventListener("error", ev=>showError(ev.error || ev.message));
+function showStatus(){
+  const el = document.getElementById("saveStatus"); if(!el || hadError) return;
   if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
   else { el.textContent = "⚠ This browser view isn't letting the app save. Open it from your home screen icon or in Chrome (not a private tab), and keep a backup code."; el.style.color = "var(--over)"; }
 }
