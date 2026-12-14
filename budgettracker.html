@@ -301,13 +301,18 @@ function incomeFor(k){
   if(!p.length && state.income[k] != null) return state.income[k];
   return r2(loggedIncome(k) + Math.max(0, n - p.length)*perPayEstimate());
 }
+// If anything in the plan math fails, fall back to the estimate so the categories still show
 function plan(k){
-  if((state.frozen||{})[k]) return state.frozen[k];
-  const income = incomeFor(k), n = paychecksIn(k);
+  try{ return planRaw(k); }
+  catch(e){ console.error(e); showError(e); return planRaw(k, true); }
+}
+function planRaw(k, safe){
+  if(!safe && (state.frozen||{})[k]) return state.frozen[k];
+  const income = safe ? estimate() : incomeFor(k), n = safe ? 2 : paychecksIn(k);
   const charity = r2(income*CHARITY_RATE);
   const savings = SAVINGS.map(s=>({name:s.name, amt:r2(s.perPay*n)}));
   const subsCat = DEFAULT_CATS.find(c=>c.id==="subs");
-  const subs = state.budgets.subs != null ? state.budgets.subs : subsCat.budget;
+  const subs = (state.budgets||{}).subs != null ? state.budgets.subs : subsCat.budget;
   const pool = r2(Math.max(0, income - charity - subs - savings.reduce((a,s)=>a+s.amt,0)));
   const budgets = {charity, subs};
   DEFAULT_CATS.forEach(c=>{ if(c.pct!=null) budgets[c.id] = r2(pool*pctOf(c)/100); });
@@ -485,8 +490,17 @@ $("copySub").onclick = async ()=>{
   try{ await navigator.clipboard.writeText(text); toast("Sub-category totals copied"); }
   catch(e){ prompt("Copy these totals:", lines.join(", ")); }
 };
-function showStatus(){
+// Show unexpected errors on the page so they can be reported
+let hadError = false;
+function showError(e){
+  hadError = true;
   const el = document.getElementById("saveStatus"); if(!el) return;
+  el.textContent = "⚠ Something went wrong: " + (e && e.message ? e.message : e) + ". Please send a screenshot of this.";
+  el.style.color = "var(--over)";
+}
+window.addEventListener("error", ev=>showError(ev.error || ev.message));
+function showStatus(){
+  const el = document.getElementById("saveStatus"); if(!el || hadError) return;
   if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
   else { el.textContent = "⚠ This browser view isn't letting the app save. Open it from your home screen icon or in Chrome (not a private tab), and keep a backup code."; el.style.color = "var(--over)"; }
 }
