@@ -314,12 +314,23 @@ function planRaw(k, safe){
   const income = safe ? estimate() : incomeFor(k), n = safe ? 2 : paychecksIn(k);
   const charity = r2(income*CHARITY_RATE);
   const savings = SAVINGS.map(s=>({name:s.name, amt:r2(s.perPay*n)}));
-  const subsCat = DEFAULT_CATS.find(c=>c.id==="subs");
-  const subs = (state.budgets||{}).subs != null ? state.budgets.subs : subsCat.budget;
+  const {amt:subs, from:subsFrom} = subsBudget(k);
   const pool = r2(Math.max(0, income - charity - subs - savings.reduce((a,s)=>a+s.amt,0)));
   const budgets = {charity, subs};
   DEFAULT_CATS.forEach(c=>{ if(c.pct!=null) budgets[c.id] = r2(pool*pctOf(c)/100); });
-  return {income, paychecks:n, charity, subs, savings, pool, buffer:r2(pool*bufferPct()/100), budgets};
+  return {income, paychecks:n, charity, subs, subsFrom, savings, pool, buffer:r2(pool*bufferPct()/100), budgets};
+}
+// ---- Subscriptions follow last month ----
+// Subscriptions get added and cancelled, so each month's budget is what last month's
+// subscriptions actually cost. A number you type in for a month wins for that month.
+// With nothing logged last month, the saved amount (or $100) is used.
+function subsBudget(k){
+  const set = (state.subsSet||{})[k];
+  if(set != null) return {amt:set, from:"set"};
+  const pk = prevKey(k);
+  if(monthEntries(pk).some(e=>e.cat==="subs")) return {amt:spentIn(pk,"subs"), from:"last"};
+  const subsCat = DEFAULT_CATS.find(c=>c.id==="subs");
+  return {amt:(state.budgets||{}).subs != null ? state.budgets.subs : subsCat.budget, from:"default"};
 }
 function budgetFor(c, k){ return plan(k).budgets[c.id] || 0; }
 // Before changing the split, lock in past months so their history doesn't shift
@@ -440,7 +451,7 @@ function render(){
   const line = (n,v,b)=>`<div class="cat-top"${b?' style="font-weight:600"':''}><span>${n}</span><span>${fmt(v)}</span></div>`;
   $("planBox").innerHTML = line("Charity (2.5%)", -P.charity)
     + P.savings.map(s=>line(`${s.name} (${P.paychecks} × ${fmt(s.amt/P.paychecks)})`, -s.amt)).join("")
-    + line("Subscriptions (fixed)", -P.subs)
+    + line(P.subsFrom==="last" ? "Subscriptions (last month's)" : P.subsFrom==="set" ? "Subscriptions (set for this month)" : "Subscriptions", -P.subs)
     + line("Left to split", P.pool, true)
     + line(`Buffer (${bufferPct()}% of what's left)`, P.buffer);
   const ents = monthEntries(k);
@@ -527,7 +538,8 @@ function render(){
     `<p class="note">Percentages are of what's left after charity, Vanguard, Roth IRA and subscriptions. Whatever isn't assigned goes to the buffer.</p>`
     + DEFAULT_CATS.filter(c=>c.pct!=null).map(c=>
       `<div class="row"><span>${c.name} (%)</span><input type="number" inputmode="decimal" step="0.5" min="0" max="100" data-p="${c.id}" value="${pctOf(c)}"></div>`).join("")
-    + `<div class="row"><span>Subscriptions ($)</span><input type="number" inputmode="decimal" step="1" min="0" data-b="subs" value="${P.subs}"></div>`
+    + `<div class="row"><span>Subscriptions this month ($)</span><input type="number" inputmode="decimal" step="1" min="0" data-subs="1" value="${P.subs}"></div>`
+    + `<p class="note">${P.subsFrom==="last" ? "Set to what last month's subscriptions cost." : P.subsFrom==="set" ? `You set this for this month. <a href="#" id="subsReset">Use last month's total instead</a>` : "Nothing was logged under Subscriptions last month, so this uses your saved amount."} Each month starts from the month before.</p>`
     + `<div class="row"><span>Expected monthly income, 2 paychecks ($)</span><input type="number" inputmode="decimal" step="1" min="0" data-est="1" value="${estimate()}"></div>`
     + `<p class="note">Buffer: ${bufferPct()}%</p>`;
 }
@@ -604,9 +616,19 @@ $("budgetEdit").onchange = e=>{
     const others = DEFAULT_CATS.filter(c=>c.pct!=null && c.id!==i.dataset.p).reduce((a,c)=>a+pctOf(c),0);
     if(others + v > 100){ toast("Percentages can't add up to more than 100"); render(); return; }
     freezePast(); state.pcts = Object.assign({}, state.pcts, {[i.dataset.p]:v});
-  } else if(i.dataset.b){ freezePast(); state.budgets[i.dataset.b] = v; }
+  } else if(i.dataset.subs){
+    // Only this month changes. Also becomes the fallback for a month with nothing logged before it.
+    freezePast(); state.subsSet = Object.assign({}, state.subsSet, {[mKey()]:v});
+    state.budgets.subs = v;
+  }
   else if(i.dataset.est){ freezePast(); state.estimate = v; }
   save(); render(); toast("Budget updated");
+};
+$("budgetEdit").onclick = e=>{
+  if(e.target.id!=="subsReset") return;
+  e.preventDefault();
+  if(state.subsSet) delete state.subsSet[mKey()];
+  save(); render(); toast("Following last month");
 };
 $("trendBox").onclick = e=>{
   if(e.target.id==="applyTrends"){ const n = applyTrends(false); save(); render(); toast(n ? "Percentages updated" : "Nothing to change"); }
