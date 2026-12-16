@@ -146,12 +146,15 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
     <p class="note">Same order as the Spent column on your Budget tab. Paste starting at Food and drink.</p>
     <button class="ghost" id="copySub" style="width:100%;margin-top:10px">Copy sub-category totals (Details tab)</button>
     <p class="note">Same order as the Details tab. Paste into row 2 of that month's column.</p>
+    <p class="note" id="rollBox" style="margin-top:14px;color:var(--ink)"></p>
+    <p class="note">When a month ends, money left in categories you came in under moves to the ones that ran over. Charity and the travel fund keep their own.</p>
   </div>
 
   <div class="card budget-edit">
     <details>
       <summary>Edit budget split</summary>
       <div id="budgetEdit"></div>
+      <div id="trendBox"></div>
     </details>
   </div>
 
@@ -327,6 +330,97 @@ function freezePast(){
   months.forEach(k=>{ if(k<cur && !state.frozen[k]) state.frozen[k] = plan(k); });
 }
 function monthEntries(k){ return state.entries.filter(e => e.date.slice(0,7)===k); }
+const curKey = () => today.getFullYear()+"-"+String(today.getMonth()+1).padStart(2,"0");
+const spentIn = (k, id) => r2(monthEntries(k).filter(e=>e.cat===id).reduce((a,e)=>a+e.amt,0));
+
+// ---- Month-end rollover ----
+// When a month is over, money left in categories that came in under budget moves to the
+// categories that ran over. Charity and the travel fund keep their own money.
+const NO_ROLL = ["charity","travel"];
+function rollover(k){
+  const P = plan(k), rows = DEFAULT_CATS.map(c=>{
+    const b = P.budgets[c.id] || 0, s = spentIn(k, c.id);
+    return {id:c.id, name:c.name, budget:b, spent:s, moved:0};
+  });
+  const pool = rows.filter(r=>!NO_ROLL.includes(r.id));
+  const spare = pool.reduce((a,r)=>a+Math.max(0, r.budget-r.spent),0);
+  const short = pool.reduce((a,r)=>a+Math.max(0, r.spent-r.budget),0);
+  const move = r2(Math.min(spare, short));
+  if(move > 0){
+    pool.forEach(r=>{
+      if(r.budget > r.spent) r.moved = -r2((r.budget-r.spent)/spare*move);
+      else if(r.spent > r.budget) r.moved = r2((r.spent-r.budget)/short*move);
+    });
+    // Keep the total exactly the same after rounding
+    const drift = r2(rows.reduce((a,r)=>a+r.moved,0));
+    if(drift){ const big = pool.filter(r=>r.moved<0).sort((a,b)=>a.moved-b.moved)[0]; if(big) big.moved = r2(big.moved - drift); }
+  }
+  const by = {}; rows.forEach(r=>by[r.id]=r);
+  return {rows, by, move, leftover:r2(spare-move), shortfall:r2(short-move)};
+}
+// Past months show budgets after the rollover; the current month shows the plan as is
+const isClosed = k => k < curKey();
+function shownBudget(c, k){
+  if(!isClosed(k)) return budgetFor(c,k);
+  const r = rollover(k).by[c.id];
+  return r2(r.budget + r.moved);
+}
+
+// ---- Percentages that learn from your spending ----
+// Looks at up to the last 3 finished months (most recent counts most) and moves each
+// percentage halfway toward what you actually used, at most 5 points a month.
+const ADAPT = {months:3, blend:0.5, maxStep:5, skip:["travel"]};
+const adaptOn = () => state.adaptive !== false;
+function historyMonths(before){
+  const ms = [...new Set(state.entries.map(e=>e.date.slice(0,7)))].filter(k=>k<before).sort().reverse();
+  return ms.slice(0, ADAPT.months);
+}
+function trends(before, base){
+  const ms = historyMonths(before || curKey());
+  const cats = DEFAULT_CATS.filter(c=>c.pct!=null);
+  const out = {months:ms, rows:[]};
+  if(!ms.length) return out;
+  const wts = ms.map((_,i)=>ms.length-i);
+  const wsum = wts.reduce((a,b)=>a+b,0);
+  cats.forEach(c=>{
+    const now = base && base[c.id]!=null ? base[c.id] : pctOf(c);
+    if(ADAPT.skip.includes(c.id)){ out.rows.push({id:c.id, name:c.name, now, used:null, next:now}); return; }
+    let used = 0;
+    ms.forEach((k,i)=>{ const pool = plan(k).pool; used += wts[i]*(pool>0 ? spentIn(k,c.id)/pool*100 : 0); });
+    used = r2(used/wsum);
+    let step = (used-now)*ADAPT.blend;
+    step = Math.max(-ADAPT.maxStep, Math.min(ADAPT.maxStep, step));
+    out.rows.push({id:c.id, name:c.name, now, used, next:Math.max(0, Math.round((now+step)*2)/2)});
+  });
+  // Never assign more than 100%: scale the adjusted ones back if needed
+  const total = out.rows.reduce((a,r)=>a+r.next,0);
+  if(total > 100){
+    const fixed = out.rows.filter(r=>r.used==null).reduce((a,r)=>a+r.next,0);
+    const adj = out.rows.filter(r=>r.used!=null), adjSum = adj.reduce((a,r)=>a+r.next,0);
+    const f = (100-fixed)/adjSum;
+    adj.forEach(r=>r.next = Math.floor(r.next*f*2)/2);
+  }
+  return out;
+}
+function applyTrends(auto){
+  const T = trends();
+  const changed = T.rows.filter(r=>r.next!==r.now);
+  if(!changed.length) return 0;
+  freezePast();
+  state.adaptLog = {month:curKey(), auto:!!auto, at:Date.now(), from:Object.fromEntries(T.rows.map(r=>[r.id,r.now])), to:Object.fromEntries(T.rows.map(r=>[r.id,r.next]))};
+  state.pcts = Object.assign({}, state.pcts, state.adaptLog.to);
+  return changed.length;
+}
+// Once a month, on the first open of a new month, adjust the split automatically
+function monthlyAdapt(){
+  const k = curKey();
+  if(state.adaptedFor === k) return;
+  // First time this feature runs: start learning from next month, don't change this one
+  if(state.adaptedFor == null){ state.adaptedFor = k; save(); return; }
+  state.adaptedFor = k;
+  if(adaptOn()) applyTrends(true);
+  save();
+}
 
 function render(){
   const k = mKey();
@@ -350,9 +444,12 @@ function render(){
     + line("Left to split", P.pool, true)
     + line(`Buffer (${bufferPct()}% of what's left)`, P.buffer);
   const ents = monthEntries(k);
+  const R = rollover(k), closed = isClosed(k);
   let tb=0, ts=0;
   $("cats").innerHTML = DEFAULT_CATS.map(c=>{
-    const b = budgetFor(c,k), s = ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0);
+    const b = shownBudget(c,k), s = ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0);
+    const mv = closed ? R.by[c.id].moved : 0;
+    const mvTxt = mv>0 ? ` · ${fmt(mv)} rolled in` : mv<0 ? ` · ${fmt(-mv)} rolled out` : "";
     tb+=b; ts+=s;
     const pct = b>0 ? Math.min(100, s/b*100) : (s>0?100:0);
     const cls = s>b ? "over" : (pct>=80 ? "warn" : "");
@@ -371,13 +468,52 @@ function render(){
       : `<p class="empty" style="margin-top:6px">No spending here this month or last.</p>`;
     return `<details class="cat"><summary><div class="cat-top"><span>${c.name} <span class="chev">▾</span></span><span class="amt">${fmt(s)} / ${fmt(b)}</span></div>
       <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
-      <div class="left ${left<0?"over":""}">${left<0 ? fmt(-left)+" over" : fmt(left)+" left"}</div></summary>
+      <div class="left ${left<-0.004?"over":""}">${left<-0.004 ? fmt(-left)+" over" : fmt(Math.max(0,left))+" left"}<span class="muted">${mvTxt}</span></div></summary>
       <div class="subs">${breakdown}</div></details>`;
   }).join("");
   $("sBudget").textContent = fmt(tb);
   $("sSpent").textContent = fmt(ts);
   $("sLeft").textContent = fmt(tb-ts);
   $("sLeft").style.color = tb-ts<0 ? "var(--over)" : "";
+
+  // Month-end rollover summary
+  const names = rs => rs.map(r=>`${r.name.replace(/ \(.*\)$/,"")} ${fmt(Math.abs(r.moved))}`).join(", ");
+  const from = R.rows.filter(r=>r.moved<0), to = R.rows.filter(r=>r.moved>0);
+  let rtxt;
+  if(!R.move){
+    rtxt = closed ? "Nothing needed to move this month. No category ran over its budget, or nothing was left over to cover it."
+                  : "If the month ended today, nothing would need to move. No category is over its budget.";
+  } else {
+    rtxt = (closed ? `<b>Rolled over ${fmt(R.move)}.</b> ` : `<b>If the month ended today, ${fmt(R.move)} would roll over.</b> `)
+      + `Taken from: ${names(from)}. Added to: ${names(to)}.`;
+    if(R.leftover>0) rtxt += ` ${fmt(R.leftover)} was left over after that.`;
+    if(R.shortfall>0) rtxt += ` Still ${fmt(R.shortfall)} over in total.`;
+  }
+  $("rollBox").innerHTML = rtxt;
+
+  // Spending trends and the percentages they suggest
+  const L = state.adaptLog, doneNow = !!(L && L.month===curKey());
+  // Already adjusted this month: show that change instead of stepping again
+  const T = trends(null, doneNow ? L.from : null);
+  if(doneNow) T.rows.forEach(r=>{ r.next = L.to[r.id]!=null ? L.to[r.id] : r.now; });
+  let th = `<label class="row" style="margin-top:14px;gap:10px;align-items:center;color:var(--ink);font-size:14px"><input type="checkbox" id="adaptToggle" style="width:auto;flex:0 0 auto" ${adaptOn()?"checked":""}><span>Adjust percentages each month from my spending</span></label>`;
+  if(!T.months.length){
+    th += `<p class="note">Once a full month of spending is logged, suggestions show up here.</p>`;
+  } else {
+    const ml = T.months.slice().reverse().map(m=>new Date(m+"-15T12:00:00").toLocaleDateString("en-US",{month:"short"})).join(", ");
+    th += `<p class="note">Based on ${ml}. Each percentage moves halfway toward what you actually used, at most ${ADAPT.maxStep} points a month. The travel fund stays as you set it.</p>`
+      + `<div class="subrow head" style="grid-template-columns:2fr 1fr 1fr 1fr"><span>Category</span><span>${doneNow?"Was":"Now"}</span><span>Used</span><span>${doneNow?"Now":"Next"}</span></div>`
+      + T.rows.map(r=>{
+          const d = r.next - r.now;
+          return `<div class="subrow" style="grid-template-columns:2fr 1fr 1fr 1fr"><span>${r.name}</span><span>${r.now}%</span><span class="muted">${r.used==null?"–":r.used.toFixed(1)+"%"}</span><span class="${d>0?"up":d<0?"down":""}">${r.next}%</span></div>`;
+        }).join("")
+      + (doneNow ? "" : T.rows.some(r=>r.next!==r.now) ? `<button class="ghost" id="applyTrends" style="width:100%;margin-top:8px">Use the suggested percentages now</button>` : `<p class="note">Your split already matches your spending.</p>`);
+  }
+  if(doneNow){
+    const ch = Object.keys(L.to).filter(id=>L.to[id]!==L.from[id]).map(id=>`${DEFAULT_CATS.find(c=>c.id===id).name.replace(/ \(.*\)$/,"")} ${L.from[id]}% → ${L.to[id]}%`);
+    if(ch.length) th += `<p class="note">${L.auto?"Adjusted automatically this month":"Updated this month"}: ${ch.join(", ")}. <a href="#" id="undoTrends" style="color:var(--accent)">Undo</a></p>`;
+  }
+  $("trendBox").innerHTML = th;
 
   const sorted = ents.slice().sort((a,b)=> b.date.localeCompare(a.date) || b.t-a.t);
   $("entries").innerHTML = sorted.length ? sorted.map(e=>{
@@ -472,6 +608,18 @@ $("budgetEdit").onchange = e=>{
   else if(i.dataset.est){ freezePast(); state.estimate = v; }
   save(); render(); toast("Budget updated");
 };
+$("trendBox").onclick = e=>{
+  if(e.target.id==="applyTrends"){ const n = applyTrends(false); save(); render(); toast(n ? "Percentages updated" : "Nothing to change"); }
+  if(e.target.id==="undoTrends"){
+    e.preventDefault();
+    const L = state.adaptLog; if(!L) return;
+    state.pcts = Object.assign({}, state.pcts, L.from); state.adaptLog = null;
+    save(); render(); toast("Change undone");
+  }
+};
+$("trendBox").onchange = e=>{
+  if(e.target.id==="adaptToggle"){ state.adaptive = e.target.checked; save(); render(); toast(e.target.checked ? "Monthly adjusting on" : "Monthly adjusting off"); }
+};
 $("prev").onclick = ()=>{ view.m--; if(view.m<0){view.m=11;view.y--;} render(); };
 $("next").onclick = ()=>{ view.m++; if(view.m>11){view.m=0;view.y++;} render(); };
 $("copy").onclick = async ()=>{
@@ -548,6 +696,7 @@ function quickEntry(){
   if(!(amt>0)) $("amt").focus();
   toast(amt>0 ? "Check it, then tap Add" : "Enter the amount");
 }
+try{ monthlyAdapt(); }catch(e){ console.error(e); }
 render();
 showStatus();
 try{ quickEntry(); }catch(e){ console.error(e); }
@@ -555,7 +704,9 @@ try{ quickEntry(); }catch(e){ console.error(e); }
 idbRead().then(s=>{
   if(s && (!state.savedAt || (s.savedAt||0) > state.savedAt)){
     state = Object.assign({budgets:{}, entries:[], income:{}}, s);
-    lsWrite(state); fillSubs(); render();
+    lsWrite(state);
+    try{ monthlyAdapt(); }catch(e){ console.error(e); }
+    fillSubs(); render();
   } else if(!s && state.savedAt){ idbWrite(state); }
   showStatus();
 });
