@@ -77,6 +77,13 @@ details.cat[open] .chev{transform:rotate(180deg)}
 .toast.show{opacity:1}
 details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14px}
 .budget-edit .row{margin-top:8px}
+details.collapse > summary{list-style:none;display:flex;justify-content:space-between;align-items:center;color:inherit}
+details.collapse > summary::-webkit-details-marker{display:none}
+details.collapse > summary h2{margin:0}
+details.collapse[open] > summary{margin-bottom:10px}
+details.collapse[open] > summary .chev{transform:rotate(180deg)}
+.ledger{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.ledger .subrow.total{font-weight:600;border-top:1px solid var(--line);margin-top:2px;padding-top:6px}
 .budget-edit span{font-size:14px;flex:1.4}
 </style>
 </head>
@@ -136,8 +143,10 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:14p
   </div>
 
   <div class="card">
-    <h2>This month's entries</h2>
-    <div id="entries"></div>
+    <details id="entriesBox" class="collapse">
+      <summary><h2>This month's entries <span id="entriesCount" class="muted"></span></h2><span class="chev">▾</span></summary>
+      <div id="entries"></div>
+    </details>
   </div>
 
   <div class="card">
@@ -369,6 +378,21 @@ function rollover(k){
   const by = {}; rows.forEach(r=>by[r.id]=r);
   return {rows, by, move, leftover:r2(spare-move), shortfall:r2(short-move)};
 }
+// ---- Charity running total ----
+// Charity money isn't always given in the month it's set aside, so its budget adds up
+// month to month. Counts every month you've logged anything in, up to the month shown.
+function charityLedger(k){
+  const months = new Set([...state.entries, ...(state.pays||[])].map(e=>e.date.slice(0,7)));
+  Object.keys(state.income||{}).forEach(m=>{ if(state.income[m]!=null) months.add(m); });
+  months.add(k);
+  let budget = 0, given = 0;
+  const rows = [...months].filter(m=>m<=k).sort().map(m=>{
+    const b = plan(m).charity, g = spentIn(m, "charity");
+    budget = r2(budget + b); given = r2(given + g);
+    return {month:m, budget:b, given:g, total:budget, left:r2(budget - given)};
+  });
+  return {rows, budget, given, left:r2(budget - given)};
+}
 // Past months show budgets after the rollover; the current month shows the plan as is
 const isClosed = k => k < curKey();
 function shownBudget(c, k){
@@ -457,11 +481,23 @@ function render(){
   const ents = monthEntries(k);
   const R = rollover(k), closed = isClosed(k);
   let tb=0, ts=0;
+  const CL = charityLedger(k);
+  const monLbl = (m, o) => new Date(m+"-15T12:00:00").toLocaleDateString("en-US", o||{month:"short", year:"2-digit"});
   $("cats").innerHTML = DEFAULT_CATS.map(c=>{
-    const b = shownBudget(c,k), s = ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0);
+    let b = shownBudget(c,k), s = ents.filter(e=>e.cat===c.id).reduce((a,e)=>a+e.amt,0);
     const mv = closed ? R.by[c.id].moved : 0;
-    const mvTxt = mv>0 ? ` · ${fmt(mv)} rolled in` : mv<0 ? ` · ${fmt(-mv)} rolled out` : "";
+    let mvTxt = mv>0 ? ` · ${fmt(mv)} rolled in` : mv<0 ? ` · ${fmt(-mv)} rolled out` : "";
     tb+=b; ts+=s;
+    // Charity shows the running total: everything set aside so far against everything given
+    let ledger = "";
+    if(c.id==="charity"){
+      b = CL.budget; s = CL.given;
+      mvTxt = CL.rows.length>1 ? ` · ${fmt(budgetFor(c,k))} added this month` : "";
+      ledger = `<div class="ledger"><div class="subrow head"><span>Month</span><span>Added</span><span>Given</span><span>Total</span></div>`
+        + CL.rows.map(r=>`<div class="subrow"><span>${monLbl(r.month)}</span><span>${fmt(r.budget)}</span><span class="muted">${fmt(r.given)}</span><span>${fmt(r.total)}</span></div>`).join("")
+        + `<div class="subrow total"><span>So far</span><span>${fmt(CL.budget)}</span><span>${fmt(CL.given)}</span><span>${fmt(CL.left)} left</span></div>`
+        + `<p class="note">Each month adds 2.5% of that month's income. Total is everything set aside so far; what's left is that minus what you've given.</p></div>`;
+    }
     const pct = b>0 ? Math.min(100, s/b*100) : (s>0?100:0);
     const cls = s>b ? "over" : (pct>=80 ? "warn" : "");
     const left = b - s;
@@ -480,7 +516,7 @@ function render(){
     return `<details class="cat"><summary><div class="cat-top"><span>${c.name} <span class="chev">▾</span></span><span class="amt">${fmt(s)} / ${fmt(b)}</span></div>
       <div class="bar"><i class="${cls}" style="width:${pct}%"></i></div>
       <div class="left ${left<-0.004?"over":""}">${left<-0.004 ? fmt(-left)+" over" : fmt(Math.max(0,left))+" left"}<span class="muted">${mvTxt}</span></div></summary>
-      <div class="subs">${breakdown}</div></details>`;
+      <div class="subs">${ledger}${breakdown}</div></details>`;
   }).join("");
   $("sBudget").textContent = fmt(tb);
   $("sSpent").textContent = fmt(ts);
@@ -527,6 +563,7 @@ function render(){
   $("trendBox").innerHTML = th;
 
   const sorted = ents.slice().sort((a,b)=> b.date.localeCompare(a.date) || b.t-a.t);
+  $("entriesCount").textContent = sorted.length ? `(${sorted.length})` : "";
   $("entries").innerHTML = sorted.length ? sorted.map(e=>{
     const c = DEFAULT_CATS.find(x=>x.id===e.cat);
     const d = new Date(e.date+"T12:00:00").toLocaleDateString("en-US",{month:"short",day:"numeric"});
@@ -588,6 +625,9 @@ $("add").onclick = ()=>{
   $("amt").value=""; $("desc").value="";
   render(); toast("Added");
 };
+// Remember whether the entries list was left open or closed
+try{ $("entriesBox").open = localStorage.getItem("budget-entries-open")==="1"; }catch(e){}
+$("entriesBox").addEventListener("toggle", ()=>{ try{ localStorage.setItem("budget-entries-open", $("entriesBox").open?"1":"0"); }catch(e){} });
 $("entries").onclick = e=>{
   const b = e.target.closest("button[data-t]"); if(!b) return;
   state.entries = state.entries.filter(x=>String(x.t)!==b.dataset.t); save(); render();
