@@ -173,6 +173,10 @@ details.collapse[open] > summary .chev{transform:rotate(180deg)}
     <button class="ghost" id="backup" style="width:100%">Copy backup code</button>
     <button class="ghost" id="restore" style="width:100%;margin-top:10px;background:none;border:1px solid var(--line)">Restore from backup code</button>
     <p class="note">Paste the backup code into your Notes app once in a while. If your data is ever lost, or you switch phones, restore it here.</p>
+    <h2 style="margin-top:18px">Weekly backup email</h2>
+    <p class="note" id="mailStatus" style="margin:0 0 10px"></p>
+    <button class="ghost" id="mailNow" style="width:100%;display:none">Email backup code now</button>
+    <button class="ghost" id="mailSetup" style="width:100%;margin-top:10px;background:none;border:1px solid var(--line)">Set up weekly email</button>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -221,6 +225,8 @@ function prevKey(k){ let [y,m]=k.split("-").map(Number); m--; if(m<1){m=12;y--;}
 const KEY = "budget-tracker-v1";
 let state = {budgets:{}, entries:[], income:{}};
 let mem = null;
+const MAIL_SYNCED = "budget-mail-synced"; // when the weekly emailer last got your data
+let mailTimer = null;
 // ---- Saving: written to two kinds of browser storage so one failing doesn't lose data ----
 let lsOK = false, idbOK = false;
 function lsRead(){ try{ const r = localStorage.getItem(KEY); lsOK = true; return r ? JSON.parse(r) : null; }catch(e){ lsOK = false; return null; } }
@@ -261,6 +267,7 @@ function save(){
   lsWrite(state);
   idbWrite(state).then(showStatus);
   showStatus();
+  queueMailSync();
 }
 function load(){
   const s = lsRead();
@@ -714,8 +721,9 @@ function showStatus(){
   if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
   else { el.textContent = "⚠ This browser view isn't letting the app save. Open it from your home screen icon or in Chrome (not a private tab), and keep a backup code."; el.style.color = "var(--over)"; }
 }
+const backupCode = ()=> btoa(unescape(encodeURIComponent(JSON.stringify(state))));
 $("backup").onclick = async ()=>{
-  const code = btoa(unescape(encodeURIComponent(JSON.stringify(state))));
+  const code = backupCode();
   try{ await navigator.clipboard.writeText(code); toast("Backup code copied"); }
   catch(e){ prompt("Copy this backup code:", code); }
 };
@@ -726,10 +734,66 @@ $("restore").onclick = ()=>{
     const s = JSON.parse(decodeURIComponent(escape(atob(code.trim()))));
     if(!s || !Array.isArray(s.entries)) throw 0;
     if(!confirm("Replace what's in the app now with this backup?")) return;
+    const hook = state.backupHook;
     state = Object.assign({budgets:{}, entries:[], income:{}}, s);
-    save(); fillSubs(); render(); toast("Backup restored");
+    if(hook && !state.backupHook) state.backupHook = hook;
+    save(); fillSubs(); render(); showMailStatus(); toast("Backup restored");
   }catch(e){ toast("That code didn't work"); }
 };
+// ---- Weekly backup email ----
+// Your own Google Apps Script (backup-mailer.gs) keeps the latest backup code and
+// emails it to you every week. The app sends it the code whenever your data changes.
+// The script's address is kept only on this device and in your backup codes.
+const mailSynced = ()=>{ try{ return Number(localStorage.getItem(MAIL_SYNCED)||0); }catch(e){ return 0; } };
+function queueMailSync(){
+  if(!state.backupHook) return;
+  clearTimeout(mailTimer);
+  mailTimer = setTimeout(()=>mailSync(false), 4000);
+}
+async function mailSync(sendNow){
+  clearTimeout(mailTimer); mailTimer = null;
+  if(!state.backupHook) return {ok:false, error:"not set up"};
+  const savedAt = state.savedAt || 0;
+  try{
+    const r = await fetch(state.backupHook, {method:"POST", headers:{"Content-Type":"text/plain"},
+      body: JSON.stringify({code: backupCode(), sendNow: !!sendNow})});
+    const out = await r.json();
+    if(out.ok){ try{ localStorage.setItem(MAIL_SYNCED, String(savedAt || Date.now())); }catch(e){} }
+    showMailStatus();
+    return out;
+  }catch(e){ showMailStatus(); return {ok:false, error: e.message || String(e)}; }
+}
+function showMailStatus(){
+  const el = $("mailStatus"); if(!el) return;
+  const on = !!state.backupHook;
+  $("mailNow").style.display = on ? "" : "none";
+  $("mailSetup").textContent = on ? "Change or turn off weekly email" : "Set up weekly email";
+  if(!on){ el.textContent = "Off. Set it up once and your backup code is emailed to you every Sunday."; el.style.color = "var(--muted)"; return; }
+  const synced = mailSynced();
+  const behind = (state.savedAt||0) > synced;
+  el.textContent = behind
+    ? "On. Your latest changes haven't reached the emailer yet. They'll go the next time you're online."
+    : "✓ On. Emailed every Sunday with your latest data" + (synced ? " (last synced " + new Date(synced).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}) + ")." : ".");
+  el.style.color = behind ? "var(--over)" : "var(--accent)";
+}
+$("mailSetup").onclick = async ()=>{
+  const url = prompt("Paste your backup emailer's web app URL (ends in /exec). Leave it empty to turn the weekly email off.", state.backupHook || "");
+  if(url === null) return;
+  const u = url.trim();
+  if(!u){ delete state.backupHook; save(); showMailStatus(); toast("Weekly email turned off"); return; }
+  if(!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u)){ toast("That doesn't look like an Apps Script /exec link"); return; }
+  state.backupHook = u; save();
+  toast("Sending a test email…");
+  const out = await mailSync(true);
+  toast(out.ok ? (out.sent ? "Test email sent. Check your inbox" : "Connected") : "Couldn't reach it: " + (out.error||"unknown"));
+};
+$("mailNow").onclick = async ()=>{
+  toast("Sending…");
+  const out = await mailSync(true);
+  toast(out.ok ? (out.sent ? "Backup emailed" : "Already sent a minute ago") : "Couldn't send: " + (out.error||"unknown"));
+};
+document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden" && mailTimer) mailSync(false); });
+window.addEventListener("online", ()=>{ if(state.backupHook && (state.savedAt||0) > mailSynced()) mailSync(false); });
 // Quick entry from a home screen widget or shortcut:
 // budgettracker.html?cat=food&sub=Groceries&amt=12.50&note=Trader%20Joes&date=2026-12-14
 // Fills in the Add spending form. Nothing is saved until you tap Add.
@@ -761,6 +825,8 @@ function quickEntry(){
 try{ monthlyAdapt(); }catch(e){ console.error(e); }
 render();
 showStatus();
+showMailStatus();
+if(state.backupHook && (state.savedAt||0) > mailSynced()) mailSync(false);
 try{ quickEntry(); }catch(e){ console.error(e); }
 // IndexedDB copy: use it if it's newer than what localStorage had (or localStorage was blocked)
 idbRead().then(s=>{
@@ -768,7 +834,7 @@ idbRead().then(s=>{
     state = Object.assign({budgets:{}, entries:[], income:{}}, s);
     lsWrite(state);
     try{ monthlyAdapt(); }catch(e){ console.error(e); }
-    fillSubs(); render();
+    fillSubs(); render(); showMailStatus();
   } else if(!s && state.savedAt){ idbWrite(state); }
   showStatus();
 });
