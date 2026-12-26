@@ -1,5 +1,21 @@
 # budget
 
+`budgettracker.html` is the whole app. Opened as a plain file, it keeps its data in that one browser.
+
+## Synced website
+
+The same app also runs at https://budget.aachuta.workers.dev, where a Cloudflare Worker (`worker/index.js`) keeps one copy of the data in a D1 database called `budget`, behind a passcode. Every device you sign in on shows the same data.
+
+- Changes save on the device first, then sync. Without a connection the app still opens, and your changes sync later.
+- If two devices change things at the same time, entries and income from both are kept.
+- Backup codes and the weekly email work the same way. Restoring a code replaces the data on every device.
+
+To move data in, copy a backup code from the old version of the app and restore it on the site.
+
+To deploy a change, run `npx wrangler deploy` from this folder. The Worker needs two secrets: `SECRET` (a long random string that signs sessions and passcodes; changing it locks out the current passcode) and `SETUP_KEY` (used once, in the `/#setup=KEY` link that sets the first passcode). `worker/schema.sql` creates the tables.
+
+If you forget the passcode, delete the row in the `config` table and open the setup link again. The budget data isn't touched.
+
 ## Weekly backup email
 
 The app can email your backup code to you every Sunday at 9 AM. It uses a small Google Apps Script that runs in your own Google account, so your data only goes to you.

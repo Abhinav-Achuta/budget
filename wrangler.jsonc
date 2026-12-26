@@ -1,0 +1,9 @@
+{
+  "name": "budget",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Secrets, set in Cloudflare and never committed: SECRET, SETUP_KEY
+  "d1_databases": [{ "binding": "DB", "database_name": "budget", "database_id": "12690902-44ff-47f9-8dbb-4cc28752b3e9" }]
+}
