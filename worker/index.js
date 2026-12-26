@@ -8,6 +8,11 @@ const MAX_PER_IP = 10;
 const MAX_TOTAL = 100;
 const MAX_BYTES = 1.5e6;    // D1 rows hold at most 2 MB
 const MIN_PASS = 8;
+// Widget inbox: entries wait here until you add them in the app
+const INBOX_MAX = 100;            // pending entries at most
+const INBOX_PER_IP = 60;          // sends per IP per 15 minutes
+const INBOX_TOTAL = 200;          // sends from everyone per 15 minutes
+const CATS = ['food', 'shop', 'serv', 'ent', 'travel', 'care', 'subs', 'charity', 'med'];
 
 const enc = new TextEncoder();
 
@@ -61,7 +66,7 @@ async function signedIn(req, env, cfg) {
 }
 
 // Counts the attempt before checking it, so parallel guesses can't slip past the limit.
-async function tooMany(req, env) {
+async function tooMany(req, env, prefix = '', perIp = MAX_PER_IP, total = MAX_TOTAL) {
   const now = Date.now();
   const ip = req.headers.get('cf-connecting-ip') || 'unknown';
   const bump = who => env.DB.prepare(
@@ -70,10 +75,10 @@ async function tooMany(req, env) {
                                      until = CASE WHEN until < ?3 THEN ?2 ELSE until END
      RETURNING n`).bind(who, now + WINDOW, now);
   const [mine, all] = await env.DB.batch([
-    bump('ip:' + ip), bump('all'),
+    bump(prefix + 'ip:' + ip), bump(prefix + 'all'),
     env.DB.prepare("DELETE FROM attempts WHERE until < ?").bind(now),
   ]);
-  return mine.results[0].n > MAX_PER_IP || all.results[0].n > MAX_TOTAL;
+  return mine.results[0].n > perIp || all.results[0].n > total;
 }
 
 // A right passcode shouldn't count towards the limit
@@ -91,8 +96,35 @@ async function readBody(req) {
   } catch { return null; }
 }
 
+// The home screen widget can't hold the passcode, so it can only drop entries into an inbox.
+// Nothing reaches the budget until you add them in the signed-in app. Each send returns an id
+// that lets the widget take back that one entry while it's still waiting.
+async function inbox(req, env, path) {
+  const body = await readBody(req);
+  if (!body) return json({ error: 'Bad request' }, 400);
+  if (path === '/api/inbox/undo') {
+    const id = String(body.id || '');
+    if (!/^[0-9a-f-]{36}$/.test(id)) return json({ error: 'Bad request' }, 400);
+    const r = await env.DB.prepare('DELETE FROM inbox WHERE id = ?').bind(id).run();
+    return json({ ok: true, removed: r.meta.changes });
+  }
+  const amt = Math.round(Number(body.amt) * 100) / 100;
+  if (!(amt > 0 && amt <= 10000)) return json({ error: 'Amount must be between $0.01 and $10,000' }, 400);
+  if (!CATS.includes(body.cat)) return json({ error: 'Unknown category' }, 400);
+  const sub = typeof body.sub === 'string' ? body.sub.trim().slice(0, 40) : '';
+  if (await tooMany(req, env, 'inbox:', INBOX_PER_IP, INBOX_TOTAL)) return json({ error: 'Too many entries. Wait 15 minutes.' }, 429);
+  const id = crypto.randomUUID();
+  const r = await env.DB.prepare(
+    'INSERT INTO inbox (id, amt, cat, sub, at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM inbox) < ?6')
+    .bind(id, amt, body.cat, sub, Date.now(), INBOX_MAX).run();
+  if (!r.meta.changes) return json({ error: 'The inbox is full. Open the app to add what is waiting.' }, 409);
+  const { n } = await env.DB.prepare('SELECT COUNT(*) AS n FROM inbox').first();
+  return json({ ok: true, id, waiting: n });
+}
+
 async function api(req, env, path) {
   const method = req.method;
+  if ((path === '/api/inbox' || path === '/api/inbox/undo') && method === 'POST') return inbox(req, env, path);
   if (method !== 'GET' && req.headers.get('origin') !== new URL(req.url).origin) return json({ error: 'Wrong origin' }, 403);
   const cfg = await getConfig(env);
   const body = method === 'GET' ? {} : await readBody(req);
@@ -138,6 +170,18 @@ async function api(req, env, path) {
     const row = await env.DB.prepare('SELECT rev, data FROM budget WHERE id = 1').first();
     return { rev: row.rev, data: row.data ? JSON.parse(row.data) : null };
   };
+
+  if (path === '/api/inbox' && method === 'GET') {
+    const { results } = await env.DB.prepare('SELECT id, amt, cat, sub, at FROM inbox ORDER BY at').all();
+    return json({ entries: results });
+  }
+
+  // The app has added these to the budget (or you discarded them)
+  if (path === '/api/inbox/clear' && method === 'POST') {
+    const ids = Array.isArray(body.ids) ? body.ids.filter(x => typeof x === 'string').slice(0, INBOX_MAX) : [];
+    if (ids.length) await env.DB.batch(ids.map(id => env.DB.prepare('DELETE FROM inbox WHERE id = ?').bind(id)));
+    return json({ ok: true });
+  }
 
   if (path === '/api/state' && method === 'GET') {
     const now = await current();
