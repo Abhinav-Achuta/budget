@@ -91,6 +91,7 @@ details.collapse[open] > summary .chev{transform:rotate(180deg)}
 <div class="wrap">
   <h1>Budget Tracker</h1>
   <p class="sub">Log spending as it happens. Totals add up for you.</p>
+  <p class="sub" id="syncStatus" role="status" style="display:none"></p>
 
   <div class="month">
     <button id="prev" aria-label="Previous month">‹</button>
@@ -178,6 +179,18 @@ details.collapse[open] > summary .chev{transform:rotate(180deg)}
     <button class="ghost" id="mailNow" style="width:100%;display:none">Email backup code now</button>
     <button class="ghost" id="mailSetup" style="width:100%;margin-top:10px;background:none;border:1px solid var(--line)">Set up weekly email</button>
   </div>
+
+  <div class="card" id="accountCard" style="display:none">
+    <h2>Account</h2>
+    <button class="ghost" id="changePass" style="width:100%">Change passcode</button>
+    <div id="passBox" style="display:none;margin-top:10px">
+      <div class="field"><label for="oldPass">Current passcode</label><input id="oldPass" type="password" autocomplete="current-password"></div>
+      <div class="field"><label for="newPass">New passcode, at least 8 characters</label><input id="newPass" type="password" autocomplete="new-password"></div>
+      <button class="primary" id="savePass">Save new passcode</button>
+    </div>
+    <p class="note">A new passcode signs out your other devices.</p>
+    <button class="ghost" id="signOut" style="width:100%;margin-top:10px;background:none;border:1px solid var(--line)">Sign out on this device</button>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 
@@ -227,10 +240,22 @@ let state = {budgets:{}, entries:[], income:{}};
 let mem = null;
 const MAIL_SYNCED = "budget-mail-synced"; // when the weekly emailer last got your data
 let mailTimer = null;
+let hadError = false;
+let syncTimer = null, syncing = false, syncAgain = false, syncState = "";
 // ---- Saving: written to two kinds of browser storage so one failing doesn't lose data ----
 let lsOK = false, idbOK = false;
+// On the synced site each saved copy also carries the server version it's based on. They're
+// stored as one record so that two open tabs can't pair one's data with the other's version.
+const SYNC = document.documentElement.dataset.sync === "1";
+let synced = {rev:0, base:null};
+const pack = s => SYNC ? Object.assign({}, s, {_sync:synced}) : s;
+function unpack(r){
+  const {_sync, ...s} = r;
+  if(SYNC) synced = _sync || {rev:0, base:null};
+  return s;
+}
 function lsRead(){ try{ const r = localStorage.getItem(KEY); lsOK = true; return r ? JSON.parse(r) : null; }catch(e){ lsOK = false; return null; } }
-function lsWrite(s){ try{ localStorage.setItem(KEY, JSON.stringify(s)); lsOK = true; }catch(e){ lsOK = false; } }
+function lsWrite(s){ try{ localStorage.setItem(KEY, JSON.stringify(pack(s))); lsOK = true; }catch(e){ lsOK = false; } }
 function idbOpen(){
   return new Promise((res,rej)=>{
     try{
@@ -252,11 +277,12 @@ async function idbRead(){
   }catch(e){ idbOK = false; return null; }
 }
 async function idbWrite(s){
+  const copy = JSON.parse(JSON.stringify(pack(s)));
   try{
     const db = await idbOpen();
     await new Promise((res)=>{
       const t = db.transaction("kv","readwrite");
-      t.objectStore("kv").put(JSON.parse(JSON.stringify(s)), KEY);
+      t.objectStore("kv").put(copy, KEY);
       t.oncomplete = ()=>{ idbOK = true; res(); };
       t.onerror = ()=>{ idbOK = false; res(); };
     });
@@ -268,10 +294,11 @@ function save(){
   idbWrite(state).then(showStatus);
   showStatus();
   queueMailSync();
+  queueSync();
 }
 function load(){
   const s = lsRead();
-  if(s) state = Object.assign(state, s);
+  if(s) state = Object.assign(state, unpack(s));
 }
 load();
 try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persist(); }catch(e){}
@@ -708,7 +735,6 @@ $("copySub").onclick = async ()=>{
   catch(e){ prompt("Copy these totals:", lines.join(", ")); }
 };
 // Show unexpected errors on the page so they can be reported
-let hadError = false;
 function showError(e){
   hadError = true;
   const el = document.getElementById("saveStatus"); if(!el) return;
@@ -718,7 +744,8 @@ function showError(e){
 window.addEventListener("error", ev=>showError(ev.error || ev.message));
 function showStatus(){
   const el = document.getElementById("saveStatus"); if(!el || hadError) return;
-  if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
+  if(SYNC && (lsOK || idbOK)){ el.textContent = "✓ Saving on this device and to your synced copy."; el.style.color = "var(--accent)"; }
+  else if(lsOK || idbOK){ el.textContent = "✓ Saving on this device."; el.style.color = "var(--accent)"; }
   else { el.textContent = "⚠ This browser view isn't letting the app save. Open it from your home screen icon or in Chrome (not a private tab), and keep a backup code."; el.style.color = "var(--over)"; }
 }
 const backupCode = ()=> btoa(unescape(encodeURIComponent(JSON.stringify(state))));
@@ -743,7 +770,8 @@ $("restore").onclick = ()=>{
 // ---- Weekly backup email ----
 // Your own Google Apps Script (backup-mailer.gs) keeps the latest backup code and
 // emails it to you every week. The app sends it the code whenever your data changes.
-// The script's address is kept only on this device and in your backup codes.
+// The script's address is kept with your data: on this device, in your backup codes, and in
+// your synced copy if you use the synced site.
 const mailSynced = ()=>{ try{ return Number(localStorage.getItem(MAIL_SYNCED)||0); }catch(e){ return 0; } };
 function queueMailSync(){
   if(!state.backupHook) return;
@@ -794,6 +822,147 @@ $("mailNow").onclick = async ()=>{
 };
 document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden" && mailTimer) mailSync(false); });
 window.addEventListener("online", ()=>{ if(state.backupHook && (state.savedAt||0) > mailSynced()) mailSync(false); });
+// ---- Sync between devices ----
+// Only on the site served by worker/index.js. This device's copy always saves first, so the app
+// works offline. The server keeps one shared copy with a version number. If another device saved
+// in between, its changes and this device's are merged, using the last copy both had in common.
+const canon = v => JSON.stringify(v, (k,x)=> x && typeof x==="object" && !Array.isArray(x)
+  ? Object.fromEntries(Object.keys(x).sort().map(n=>[n,x[n]])) : x);
+const same = (a,b) => canon(a) === canon(b);
+const noStamp = s => { const {savedAt, ...rest} = s || {}; return rest; };
+const sameData = (a,b) => same(noStamp(a), noStamp(b));
+const unsent = () => !!state.savedAt && !sameData(state, synced.base);
+const LISTS = ["entries","pays"];                              // items identified by t
+const MAPS = ["budgets","income","subsSet","frozen"];          // merged one month or category at a time
+function mergeStates(base, mine, theirs){
+  // Mine wins where I changed something since the common copy. Without one, theirs wins.
+  const pick = (b,m,t) => !base ? (t!==undefined ? t : m) : same(b,m) ? t : m;
+  const B = base || {}, out = {};
+  const keysOf = (...os) => new Set(os.flatMap(o=>Object.keys(o||{})));
+  keysOf(mine, theirs).forEach(k=>{
+    let v;
+    if(LISTS.includes(k)){
+      const ids = l => new Set((l||[]).map(e=>e.t));
+      const b = ids(B[k]), m = ids(mine[k]), t = ids(theirs[k]);
+      // Keep theirs except what I deleted, then add what I logged that they haven't seen
+      v = [...(theirs[k]||[]).filter(e=>m.has(e.t) || !b.has(e.t)), ...(mine[k]||[]).filter(e=>!t.has(e.t) && !b.has(e.t))];
+    } else if(MAPS.includes(k)){
+      const b = B[k]||{}, m = mine[k]||{}, t = theirs[k]||{};
+      v = {};
+      keysOf(m, t).forEach(n=>{ const x = pick(b[n], m[n], t[n]); if(x!==undefined) v[n] = x; });
+    } else if(k==="customSubs"){
+      const m = mine[k]||{}, t = theirs[k]||{};
+      v = {};
+      keysOf(m, t).forEach(n=>{ v[n] = [...new Set([...(t[n]||[]), ...(m[n]||[])])]; });
+    } else v = pick(B[k], mine[k], theirs[k]);
+    if(v!==undefined) out[k] = v;
+  });
+  return out;
+}
+function storeLocal(){ lsWrite(state); idbWrite(state).then(showStatus); }
+// Take in a newer copy from the server, keeping anything only this device has
+function adopt(remote){
+  if(!remote.data){ synced = {rev:remote.rev, base:null}; storeLocal(); return; }
+  const merged = state.savedAt ? mergeStates(synced.base, state, remote.data) : Object.assign({}, remote.data);
+  merged.savedAt = sameData(merged, remote.data) ? remote.data.savedAt : Date.now();
+  state = Object.assign({budgets:{}, entries:[], income:{}}, merged);
+  synced = remote;
+  storeLocal();
+  if($("sub").value !== "__new"){ const s = $("sub").value; fillSubs(allSubs($("cat").value).includes(s) ? s : undefined); }
+  render(); showMailStatus(); queueMailSync();
+}
+async function syncCall(method, path, body){
+  const text = body && JSON.stringify(body);
+  // keepalive lets a save finish while the app is closing. Browsers cap it at 64 KB.
+  return fetch(path, {method, headers: text ? {"Content-Type":"application/json"} : {}, body:text,
+    keepalive: !!text && new Blob([text]).size < 60000, signal: AbortSignal.timeout(20000)});
+}
+function queueSync(){
+  if(!SYNC) return;
+  setSync("saving");
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncNow, 500);
+}
+async function syncNow(){
+  if(!SYNC) return false;
+  clearTimeout(syncTimer); syncTimer = null;
+  if(syncing){ syncAgain = true; return false; }
+  syncing = true;
+  let ok = false;
+  try{
+    for(let i=0; i<6; i++){
+      syncAgain = false;
+      let r;
+      if(unsent()){
+        const sent = JSON.parse(JSON.stringify(state));
+        r = await syncCall("PUT", "/api/state", {rev:synced.rev, data:sent});
+        if(r.ok){ synced = {rev:(await r.json()).rev, base:sent}; storeLocal(); }
+        else if(r.status===409) adopt(await r.json());
+      } else {
+        r = await syncCall("GET", "/api/state?rev="+synced.rev);
+        if(r.ok){ const d = await r.json(); if(!d.same) adopt(d); }
+      }
+      if(r.status===401){ setSync("signedout"); return false; }
+      if(!r.ok && r.status!==409) throw new Error("HTTP "+r.status);
+      if(!unsent() && !syncAgain){ ok = true; break; }
+    }
+    setSync(ok ? "ok" : "offline");
+  }catch(e){ console.warn("Sync failed", e); setSync("offline"); }
+  finally{ syncing = false; }
+  // Only adjust the monthly split on top of the latest data, so two devices can't both do it
+  if(ok && state.adaptedFor !== curKey()) try{ monthlyAdapt(); render(); }catch(e){ console.error(e); }
+  return ok;
+}
+function setSync(s){
+  syncState = s;
+  const el = document.getElementById("syncStatus");
+  el.style.display = "";
+  el.style.color = s==="ok" ? "var(--accent)" : s==="saving" ? "var(--muted)" : "var(--over)";
+  if(s==="ok") el.textContent = "✓ Synced";
+  else if(s==="saving") el.textContent = "Syncing…";
+  else if(s==="signedout") el.innerHTML = `Signed out, so changes are only on this device. <a href="/" style="color:inherit">Sign in</a>`;
+  else el.textContent = unsent() ? "Can't sync right now. Your changes are saved on this device and will sync later." : "Can't sync right now. This may not be the latest.";
+}
+function startSync(){
+  $("accountCard").style.display = "";
+  if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").then(async ()=>{
+    // This first visit loaded before the worker was running, so keep a copy of the page now
+    const c = await caches.open("budget-app");
+    if(await c.match("/")) return;
+    const r = await fetch("/");
+    if(r.headers.get("x-budget-app")) await c.put("/", r);
+  }).catch(e=>console.warn(e));
+  document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="visible" || syncTimer) syncNow(); });
+  window.addEventListener("online", syncNow);
+  setInterval(()=>{ if(document.visibilityState==="visible" && syncState!=="signedout") syncNow(); }, 60000);
+  setSync("saving");
+  syncNow();
+}
+$("changePass").onclick = ()=>{ const b = $("passBox"); b.style.display = b.style.display==="none" ? "" : "none"; };
+$("savePass").onclick = async ()=>{
+  try{
+    const r = await syncCall("POST", "/api/passcode", {old:$("oldPass").value, pass:$("newPass").value});
+    if(!r.ok){ toast((await r.json()).error); return; }
+    $("oldPass").value = $("newPass").value = ""; $("passBox").style.display = "none";
+    toast("Passcode changed");
+  }catch(e){ toast("Couldn't connect. Try again when you're online"); }
+};
+$("signOut").onclick = async ()=>{
+  await syncNow();
+  if(!confirm(unsent() ? "Some changes on this device haven't synced and will be lost. Sign out anyway?"
+    : "Sign out and remove your budget from this device? Your synced copy stays.")) return;
+  try{ const r = await syncCall("POST", "/api/logout", {}); if(!r.ok) throw 0; }
+  catch(e){ toast("Couldn't connect. Try again when you're online"); return; }
+  clearTimeout(syncTimer); clearTimeout(mailTimer); syncing = true; // nothing may save again before the reload
+  try{ localStorage.clear(); }catch(e){}
+  try{
+    const t = (await idbOpen()).transaction("kv","readwrite");
+    t.objectStore("kv").clear();
+    await new Promise(res=>{ t.oncomplete = t.onerror = t.onabort = res; });
+  }catch(e){}
+  try{ await caches.delete("budget-app"); }catch(e){}
+  location.reload();
+};
 // Quick entry from a home screen widget or shortcut:
 // budgettracker.html?cat=food&sub=Groceries&amt=12.50&note=Trader%20Joes&date=2026-12-14
 // Fills in the Add spending form. Nothing is saved until you tap Add.
@@ -822,7 +991,7 @@ function quickEntry(){
   if(!(amt>0)) $("amt").focus();
   toast(amt>0 ? "Check it, then tap Add" : "Enter the amount");
 }
-try{ monthlyAdapt(); }catch(e){ console.error(e); }
+if(!SYNC) try{ monthlyAdapt(); }catch(e){ console.error(e); }
 render();
 showStatus();
 showMailStatus();
@@ -831,13 +1000,13 @@ try{ quickEntry(); }catch(e){ console.error(e); }
 // IndexedDB copy: use it if it's newer than what localStorage had (or localStorage was blocked)
 idbRead().then(s=>{
   if(s && (!state.savedAt || (s.savedAt||0) > state.savedAt)){
-    state = Object.assign({budgets:{}, entries:[], income:{}}, s);
+    state = Object.assign({budgets:{}, entries:[], income:{}}, unpack(s));
     lsWrite(state);
-    try{ monthlyAdapt(); }catch(e){ console.error(e); }
+    if(!SYNC) try{ monthlyAdapt(); }catch(e){ console.error(e); }
     fillSubs(); render(); showMailStatus();
   } else if(!s && state.savedAt){ idbWrite(state); }
   showStatus();
-});
+}).finally(()=>{ if(SYNC) startSync(); });
 </script>
 </body>
 </html>
