@@ -107,6 +107,15 @@ details.collapse[open] > summary .chev{transform:rotate(180deg)}
     </div>
   </div>
 
+  <div class="card" id="inboxCard" style="display:none">
+    <h2>From your widget</h2>
+    <div id="inboxList"></div>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="inboxAdd">Add all</button>
+      <button class="ghost" id="inboxDrop" style="flex:0 0 auto">Discard</button>
+    </div>
+  </div>
+
   <div class="card">
     <h2>Add spending</h2>
     <div class="row field">
@@ -909,10 +918,54 @@ async function syncNow(){
     setSync(ok ? "ok" : "offline");
   }catch(e){ console.warn("Sync failed", e); setSync("offline"); }
   finally{ syncing = false; }
+  if(ok) checkInbox();
   // Only adjust the monthly split on top of the latest data, so two devices can't both do it
   if(ok && state.adaptedFor !== curKey()) try{ monthlyAdapt(); render(); }catch(e){ console.error(e); }
   return ok;
 }
+// ---- Widget inbox: entries the home screen widget sent, waiting for you to add them ----
+let inboxItems = [];
+const localDay = ms => { const d = new Date(ms); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
+async function checkInbox(){
+  try{
+    const r = await syncCall("GET", "/api/inbox");
+    if(!r.ok) return;
+    // Anything already in the budget (added on another device) is only cleared, not added twice
+    const have = new Set(state.entries.map(e=>e.wid).filter(Boolean));
+    const all = (await r.json()).entries || [];
+    const done = all.filter(x=>have.has(x.id)).map(x=>x.id);
+    if(done.length) syncCall("POST", "/api/inbox/clear", {ids:done}).catch(()=>{});
+    inboxItems = all.filter(x=>!have.has(x.id));
+  }catch(e){ return; }
+  showInbox();
+}
+function showInbox(){
+  $("inboxCard").style.display = inboxItems.length ? "" : "none";
+  $("inboxList").innerHTML = inboxItems.map(x=>{
+    const c = DEFAULT_CATS.find(k=>k.id===x.cat);
+    const d = new Date(x.at).toLocaleDateString("en-US",{month:"short",day:"numeric"});
+    return `<div class="entry"><div>${fmt(x.amt)} · ${c?c.name:esc(x.cat)}<small>${esc(x.sub || otherOf(x.cat))} · ${d}</small></div></div>`;
+  }).join("");
+}
+async function finishInbox(add){
+  const items = inboxItems.slice();
+  if(!items.length) return;
+  if(add){
+    const have = new Set(state.entries.map(e=>e.wid).filter(Boolean));
+    let t = Date.now();
+    items.filter(x=>!have.has(x.id)).forEach(x=>{
+      const sub = x.sub && allSubs(x.cat).includes(x.sub) ? x.sub : otherOf(x.cat);
+      state.entries.push({amt:x.amt, cat:x.cat, sub, date:localDay(x.at), desc:"", t:t++, wid:x.id});
+    });
+    save(); render();
+  } else if(!confirm("Discard " + (items.length===1 ? "this entry" : "these " + items.length + " entries") + " from your widget?")) return;
+  inboxItems = []; showInbox();
+  toast(add ? "Added" : "Discarded");
+  // Clear the inbox only once the budget with these entries is safely on the server
+  try{ if(!add || await syncNow()) await syncCall("POST", "/api/inbox/clear", {ids:items.map(x=>x.id)}); }catch(e){}
+}
+$("inboxAdd").onclick = ()=>finishInbox(true);
+$("inboxDrop").onclick = ()=>finishInbox(false);
 function setSync(s){
   syncState = s;
   const el = document.getElementById("syncStatus");
